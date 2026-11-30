@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 from scripts import build_updater_manifest as updater
-from scripts.appimage_checksum import verify_build_record
+from scripts.bundle_checksums import UPDATER_SUFFIXES, build_checksums
 
 
 def git(*args):
@@ -52,11 +52,11 @@ def verify_draft(release, owner, repo, tag, sha):
     if not release['draft'] or release['tag_name'] != tag or release['target_commitish'] != sha:
         raise ValueError('Draft release must match the verified tag and SHA')
     names = {asset['name'] for asset in release['assets']}
-    for suffix in ('.dmg', '.msi', '-setup.exe', '.deb', '.AppImage', '.app.tar.gz'):
+    for suffix in ('.dmg', *UPDATER_SUFFIXES):
         if not any(name.endswith(suffix) for name in names):
             raise ValueError(f'Missing release asset ending in {suffix}')
     for name in names:
-        if name.endswith(('.msi', '-setup.exe', '.deb', '.AppImage', '.app.tar.gz')) and name + '.sig' not in names:
+        if name.endswith(UPDATER_SUFFIXES) and name + '.sig' not in names:
             raise ValueError(f'Missing updater signature for {name}')
     expected = updater.build_manifest(release, tag[1:], False, owner, repo, tag)
     required = {'darwin-aarch64', 'linux-x86_64', 'windows-x86_64'}
@@ -68,24 +68,27 @@ def verify_draft(release, owner, repo, tag, sha):
     if manifest is None:
         raise ValueError('Missing updater manifest')
     actual = json.loads(updater.fetch_asset_text(manifest['url']))
-    if actual['version'] != expected['version'] or actual['platforms'] != expected['platforms']:
+    if actual != expected:
         raise ValueError('Updater manifest does not match the signed release assets')
-    verify_bundle_signatures(release['assets'], owner, repo, tag, expected['platforms'])
+    checksums = build_checksums(f'{owner}/{repo}', tag, sha)
+    verify_bundle_signatures(release['assets'], owner, repo, tag, expected['platforms'], checksums)
 
 
-def verify_bundle_signatures(assets, owner, repo, tag, platforms):
+def verify_bundle_signatures(assets, owner, repo, tag, platforms, checksums):
     config = Path('apps/desktop-tauri/src-tauri/tauri.conf.json')
     key = json.loads(config.read_text())['plugins']['updater']['pubkey']
     by_name = {asset['name']: asset for asset in assets}
+    bundles = {name for name in by_name if name.endswith(UPDATER_SUFFIXES)}
+    if bundles != checksums.keys():
+        raise ValueError('Release bundles differ from the approved platform build records')
     manifest_signatures = {entry['url']: entry['signature'] for entry in platforms.values()}
     with tempfile.TemporaryDirectory() as tmp:
         public_key = Path(tmp, 'updater.pub')
         public_key.write_bytes(base64.b64decode(key, validate=True))
         bundle = Path(tmp, 'bundle')
         signature = Path(tmp, 'bundle.minisig')
-        for name, asset in by_name.items():
-            if not name.endswith(('.msi', '-setup.exe', '.deb', '.AppImage', '.app.tar.gz')):
-                continue
+        for name in sorted(bundles):
+            asset = by_name[name]
             detached = updater.fetch_asset_text(by_name[name + '.sig']['url'])
             url = updater.asset_download_url(owner, repo, tag, asset)
             if url in manifest_signatures and manifest_signatures[url] != detached:
@@ -96,6 +99,9 @@ def verify_bundle_signatures(assets, owner, repo, tag, platforms):
                                 '-H', 'Accept: application/octet-stream'], stdout=out, check=True)
             subprocess.run(['minisign', '-V', '-q', '-p', str(public_key), '-m', str(bundle),
                             '-x', str(signature)], check=True)
+            with bundle.open('rb') as f:
+                if hashlib.file_digest(f, 'sha256').hexdigest() != checksums[name]:
+                    raise ValueError(f'Bundle does not match the approved build: {name}')
 
 
 def verify_appimage(release, tag, sha):
@@ -110,7 +116,8 @@ def verify_appimage(release, tag, sha):
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
     if path.stat().st_size != asset['size'] or asset['size'] <= 0 or asset['digest'] != 'sha256:' + digest:
         raise ValueError('AppImage size or digest does not match release metadata')
-    verify_build_record(os.environ['GITHUB_REPOSITORY'], tag, sha, name, digest)
+    if build_checksums(os.environ['GITHUB_REPOSITORY'], tag, sha).get(name) != digest:
+        raise ValueError('AppImage does not match the approved build')
     return digest
 
 
@@ -158,7 +165,7 @@ def main(command):
         if command == 'finalize':
             verify_draft(release, owner, repo, tag, sha)
             latest = updater.fetch_release(owner, repo, tag)
-            for field in ('id', 'draft', 'target_commitish', 'tag_name'):
+            for field in ('id', 'draft', 'target_commitish', 'tag_name', 'body', 'created_at'):
                 if latest[field] != release[field]:
                     raise ValueError('Draft changed during verification')
             if {(a['id'], a['name'], a['digest']) for a in latest['assets']} != {

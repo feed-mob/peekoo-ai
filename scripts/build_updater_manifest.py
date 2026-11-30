@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -210,11 +210,10 @@ def build_manifest(
     if not platforms:
         raise RuntimeError("No updater platforms were discovered from release assets")
 
-    pub_date = (
-        release.get("published_at")
-        or release.get("created_at")
-        or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    )
+    pub_date = release.get('created_at')
+    if not isinstance(pub_date, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z', pub_date):
+        raise ValueError('Expected a UTC GitHub release creation timestamp')
+    datetime.fromisoformat(pub_date.replace('Z', '+00:00'))
 
     return {
         "version": version,
@@ -236,7 +235,7 @@ def main() -> int:
             args.repo,
             args.tag,
         )
-    except (RuntimeError, urllib.error.URLError, urllib.error.HTTPError) as error:
+    except (ValueError, RuntimeError, urllib.error.URLError, urllib.error.HTTPError) as error:
         print(str(error), file=sys.stderr)
         return 1
 

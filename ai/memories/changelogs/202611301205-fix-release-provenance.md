@@ -4,4 +4,4 @@
 
 `scripts/release_guard.py` implements the checks. `ai/docs/release.md` lists the environment secrets, approvals, and tag rules the repository owner must configure.
 
-The Linux build now retains its AppImage SHA-256 in Actions. AUR requires that independent build record. Finalization verifies the updater bundle bytes with Minisign and the desktop client's public key before marking the release latest.
+Linux, macOS, and Windows retain checksums for the final updater bundles in a single Actions artifact from the release build. AUR requires the Linux AppImage record. Finalization checks each bundle against its build record and the desktop client's public key, then checks the complete updater manifest, including its publication date and release notes.

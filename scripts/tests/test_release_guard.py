@@ -8,11 +8,12 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import patch
 
 from scripts import release_guard as guard
-from scripts import appimage_checksum
+from scripts import bundle_checksums
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -119,9 +120,11 @@ class DraftManifestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, RUNNER_TEMP=tmp, GITHUB_REPOSITORY='feed-mob/peekoo-ai'), patch.object(subprocess, 'run'):
             download = Path(tmp, asset['name'])
             download.write_bytes(data)
-            with patch.object(guard, 'verify_build_record') as verify:
+            with patch.object(guard, 'build_checksums', return_value={asset['name']: digest}) as verify:
                 self.assertEqual(guard.verify_appimage(release, tag, sha), digest)
-                verify.assert_called_once_with('feed-mob/peekoo-ai', tag, sha, asset['name'], digest)
+                verify.assert_called_once_with('feed-mob/peekoo-ai', tag, sha)
+            with patch.object(guard, 'build_checksums', return_value={asset['name']: '0' * 64}), self.assertRaisesRegex(ValueError, 'approved build'):
+                guard.verify_appimage(release, tag, sha)
             download.write_bytes(data[::-1])
             with self.assertRaisesRegex(ValueError, 'digest'):
                 guard.verify_appimage(release, tag, sha)
@@ -134,20 +137,28 @@ class DraftManifestTests(unittest.TestCase):
                  'Peekoo_x64-setup.exe', 'Peekoo_1.2.3_amd64.deb']
         names += [n + '.sig' for n in names] + ['latest.json', 'Peekoo.dmg']
         release = dict(tag_name='v1.2.3', target_commitish='a' * 40, draft=True,
+                       created_at='2026-11-30T01:02:03Z', body='Release notes',
                        assets=[dict(name=n, url=n) for n in names])
         args = ('feed-mob', 'peekoo-ai', 'v1.2.3')
         with patch.object(guard.updater, 'fetch_asset_text', return_value='test-signature'):
             actual = guard.updater.build_manifest(release, '1.2.3', False, *args)
-        with patch.object(guard.updater, 'fetch_asset_text', side_effect=lambda asset:
+        with patch.object(guard, 'build_checksums', return_value={}), patch.object(guard.updater, 'fetch_asset_text', side_effect=lambda asset:
                           json.dumps(actual) if asset == 'latest.json' else 'test-signature'):
             with self.assertRaises(ValueError):
                 guard.verify_draft(release, *args, 'a' * 40)
             with patch.object(guard, 'verify_bundle_signatures') as verify:
                 guard.verify_draft(release, *args, 'a' * 40)
                 verify.assert_called_once()
+                for field, value in [('pub_date', 'not-a-timestamp'), ('notes', 'Other release')]:
+                    with self.subTest(field=field), patch.dict(actual, {field: value}):
+                        with self.assertRaisesRegex(ValueError, 'does not match'):
+                            guard.verify_draft(release, *args, 'a' * 40)
             del actual['platforms']['windows-x86_64']
             with self.assertRaisesRegex(ValueError, 'does not match'):
                 guard.verify_draft(release, *args, 'a' * 40)
+        for date in [None, '2026-02-30T00:00:00Z', '2026-01-01']:
+            with patch.dict(release, created_at=date), patch.object(guard.updater, 'fetch_asset_text', return_value='sig'), self.assertRaises(ValueError):
+                guard.updater.build_manifest(release, '1.2.3', False, *args)
 
     def test_bundle_verification_uses_real_detached_signature_and_client_key(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,26 +178,111 @@ class DraftManifestTests(unittest.TestCase):
             with patch.dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}', FIXTURE=str(payload)), \
                     patch.object(guard.updater, 'fetch_asset_text', return_value=sig), \
                     patch.object(Path, 'read_text', return_value=json.dumps(config)):
-                guard.verify_bundle_signatures(assets, 'org', 'repo', 'v1.2.3', {})
+                checksums = {'app.msi': hashlib.sha256(payload.read_bytes()).hexdigest()}
+                guard.verify_bundle_signatures(assets, 'org', 'repo', 'v1.2.3', {}, checksums)
+                with self.assertRaisesRegex(ValueError, 'approved build'):
+                    guard.verify_bundle_signatures(assets, 'org', 'repo', 'v1.2.4', {},
+                                                   {'app.msi': hashlib.sha256(b'new release').hexdigest()})
                 payload.write_bytes(b'different installer')
                 with self.assertRaises(subprocess.CalledProcessError):
-                    guard.verify_bundle_signatures(assets, 'org', 'repo', 'v1.2.3', {})
+                    guard.verify_bundle_signatures(assets, 'org', 'repo', 'v1.2.3', {}, checksums)
 
 
-class LinuxBuildRecordTests(unittest.TestCase):
-    def test_only_accepts_the_bytes_recorded_by_a_successful_release_build(self):
+class PlatformBuildRecordTests(unittest.TestCase):
+    def test_finalize_draft_rejects_an_older_signed_bundle_and_invalid_date(self):
         repo, tag, sha = 'feed-mob/peekoo-ai', 'v1.2.3', 'a' * 40
         with tempfile.TemporaryDirectory() as tmp:
-            image = Path(tmp, 'Peekoo_1.2.3_amd64.AppImage')
-            image.write_bytes(b'original build')
-            appimage_checksum.record_build([str(image)], tag, sha, Path(tmp))
+            root = Path(tmp)
+            secret, key = root / 'key', root / 'key.pub'
+            subprocess.run(['minisign', '-G', '-W', '-p', key, '-s', secret], check=True, stdout=subprocess.DEVNULL)
+            config = root / 'apps/desktop-tauri/src-tauri/tauri.conf.json'
+            config.parent.mkdir(parents=True)
+            config.write_text(json.dumps({'plugins': {'updater': {'pubkey': base64.b64encode(key.read_bytes()).decode()}}}))
+            names = {
+                'aarch64-apple-darwin': ['Peekoo_aarch64.app.tar.gz', 'Peekoo_1.2.3_aarch64.app.tar.gz'],
+                'x86_64-unknown-linux-gnu': ['Peekoo_1.2.3_amd64.AppImage', 'Peekoo_1.2.3_amd64.deb'],
+                'x86_64-pc-windows-msvc': ['Peekoo_x64.msi', 'Peekoo_x64-setup.exe'],
+            }
+            assets = [dict(name='latest.json', url='latest.json'), dict(name='Peekoo.dmg')]
+            def sign(path):
+                subprocess.run(['minisign', '-S', '-s', secret, '-m', path], check=True)
+                Path(str(path) + '.sig').write_bytes(base64.b64encode(Path(str(path) + '.minisig').read_bytes()))
+
+            for target, filenames in names.items():
+                paths = []
+                for name in filenames:
+                    path = root / name
+                    path.write_bytes(('current build: ' + name).encode())
+                    paths.append(path)
+                    sign(path)
+                    asset_id = len(assets)
+                    (root / str(asset_id)).symlink_to(path)
+                    assets.extend([dict(name=name, id=asset_id), dict(name=name + '.sig', url=name + '.sig')])
+                bundle_checksums.record_build(paths, tag, sha, target, root)
+            with zipfile.ZipFile(root / 'artifact.zip', 'w') as archive:
+                for target in names:
+                    archive.write(root / f'{target}.json', f'{target}.json')
+            gh = root / 'gh'
+            gh.write_text('''#!/bin/sh
+set -eu
+case "$*" in
+    *--paginate*) cat "$FIXTURE/artifacts.json";;
+    */runs/456) cat "$FIXTURE/run.json";;
+    */artifacts/123/zip) cat "$FIXTURE/artifact.zip";;
+    *) cat "$FIXTURE/${2##*/}";;
+esac
+''')
+            gh.chmod(0o755)
+            (root / 'artifacts.json').write_text(json.dumps([{'artifacts': [dict(
+                name='updater-checksums-' + sha, id=123, expired=False, size_in_bytes=(root / 'artifact.zip').stat().st_size,
+                workflow_run=dict(id=456, head_branch='master', head_repository_id=1, repository_id=1))]}]))
+            (root / 'run.json').write_text(json.dumps(dict(path='.github/workflows/release.yml', event='workflow_dispatch', head_branch='master',
+                head_repository={'full_name': repo}, repository={'full_name': repo}, head_sha=sha, conclusion='success')))
+            release = dict(draft=True, tag_name=tag, target_commitish=sha, created_at='2026-11-30T09:00:00Z', body='Notes', assets=assets)
+            args = ('feed-mob', 'peekoo-ai', tag)
+            with chdir(root), patch.dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', FIXTURE=str(root)), \
+                    patch.object(guard.updater, 'fetch_asset_text', side_effect=lambda url: Path(url).read_text()):
+                git = root / 'git'
+                git.write_text('#!/bin/sh\ntest "$1 $2 $3" = "merge-base --is-ancestor ' + sha + '"\n')
+                git.chmod(0o755)
+                manifest = guard.updater.build_manifest(release, '1.2.3', False, *args)
+                Path('latest.json').write_text(json.dumps(manifest))
+                guard.verify_draft(release, *args, sha)
+                Path('latest.json').write_text(json.dumps(dict(manifest, pub_date='yesterday')))
+                with self.assertRaisesRegex(ValueError, 'manifest does not match'):
+                    guard.verify_draft(release, *args, sha)
+                old_bundle = Path('Peekoo_x64.msi')
+                old_bundle.write_bytes(b'previous signed release')
+                sign(old_bundle)
+                Path('latest.json').write_text(json.dumps(guard.updater.build_manifest(release, '1.2.3', False, *args)))
+                with self.assertRaisesRegex(ValueError, 'Bundle does not match the approved build: Peekoo_x64.msi'):
+                    guard.verify_draft(release, *args, sha)
+
+    def test_loads_all_platforms_from_one_successful_release_build(self):
+        repo, tag, sha = 'feed-mob/peekoo-ai', 'v1.2.3', 'a' * 40
+        records = {}
+        expected = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            for target, suffixes in bundle_checksums.TARGETS.items():
+                paths = []
+                for suffix in suffixes:
+                    path = Path(tmp, 'Peekoo_' + target + suffix)
+                    path.write_bytes(path.name.encode())
+                    paths.append(path)
+                    expected[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                bundle_checksums.record_build(paths, tag, sha, target, Path(tmp))
+                records[target + '.json'] = json.loads(Path(tmp, target + '.json').read_bytes())
+
+        def pack():
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, 'w') as archive:
-                archive.write(Path(tmp, appimage_checksum.RECORD), appimage_checksum.RECORD)
+                for name, record in records.items():
+                    archive.writestr(name, json.dumps(record))
+            return buf.getvalue()
         run = dict(path='.github/workflows/release.yml', event='workflow_run', head_branch='master',
                    head_repository={'full_name': repo}, repository={'full_name': repo}, head_sha=sha,
                    conclusion='success')
-        artifact = dict(name='appimage-checksum-' + sha, id=123, expired=False, size_in_bytes=len(buf.getvalue()),
+        artifact = dict(name='updater-checksums-' + sha, id=123, expired=False, size_in_bytes=len(pack()),
                         workflow_run=dict(id=456, head_branch='master', head_repository_id=1, repository_id=1))
         artifacts = [artifact]
 
@@ -196,18 +292,21 @@ class LinuxBuildRecordTests(unittest.TestCase):
             if args[-1].endswith('/runs/456'):
                 return json.dumps(run)
             self.assertTrue(args[-1].endswith('/artifacts/123/zip'))
-            return buf.getvalue()
+            return pack()
 
-        original = hashlib.sha256(b'original build').hexdigest()
         with patch.object(subprocess, 'check_output', side_effect=api), patch.object(subprocess, 'run') as ancestry:
-            def verify(digest=original):
-                appimage_checksum.verify_build_record(repo, tag, sha, image.name, digest)
+            def verify():
+                return bundle_checksums.build_checksums(repo, tag, sha)
 
-            verify()
+            self.assertEqual(verify(), expected)
             ancestry.assert_any_call(['git', 'merge-base', '--is-ancestor', sha, sha], check=True)
             ancestry.assert_any_call(['git', 'merge-base', '--is-ancestor', sha, 'refs/remotes/origin/master'], check=True)
-            with self.assertRaisesRegex(ValueError, 'does not match'):
-                verify(hashlib.sha256(b'replacement').hexdigest())
+            linux = 'x86_64-unknown-linux-gnu.json'
+            for field, value in [('tag', 'v1.2.2'), ('target_sha', 'b' * 40), ('target', 'x86_64-pc-windows-msvc')]:
+                with patch.dict(records[linux], {field: value}), self.assertRaisesRegex(ValueError, 'does not match'):
+                    verify()
+            with patch.dict(records, {linux: records[linux]}, clear=True), self.assertRaisesRegex(ValueError, 'all three platforms'):
+                verify()
             for field, value in [('event', 'pull_request'), ('head_branch', 'other'),
                                  ('path', '.github/workflows/ci.yml'), ('conclusion', 'failure'),
                                  ('head_repository', {'full_name': 'fork/repo'})]:

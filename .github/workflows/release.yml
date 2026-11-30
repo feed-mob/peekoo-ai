@@ -196,23 +196,6 @@ jobs:
           includeUpdaterJson: false
           args: ${{ matrix.args }}
 
-      - name: Record the built Linux AppImage checksum
-        if: runner.os == 'Linux'
-        env:
-          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag_name }}
-          TARGET_SHA: ${{ needs.prepare-release.outputs.target_sha }}
-        run: python3 -m scripts.appimage_checksum
-
-      - name: Save the Linux build record
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: appimage-checksum-${{ needs.prepare-release.outputs.target_sha }}
-          path: ${{ runner.temp }}/appimage-checksum.json
-          if-no-files-found: error
-          overwrite: true
-
       - name: Upload macOS updater bundle assets
         if: matrix.platform == 'macos-15'
         env:
@@ -291,17 +274,37 @@ jobs:
           ASSET_BASE="Peekoo_${{ needs.prepare-release.outputs.tag_version }}_aarch64.app.tar.gz"
           cp "$APP_TAR_GZ" "$ASSET_BASE"
           cp "$APP_TAR_GZ_SIG" "${ASSET_BASE}.sig"
+          cp "$ASSET_BASE" Peekoo_aarch64.app.tar.gz
+          cp "${ASSET_BASE}.sig" Peekoo_aarch64.app.tar.gz.sig
 
           git fetch --no-tags origin "refs/tags/${{ needs.prepare-release.outputs.tag_name }}"
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "${{ needs.prepare-release.outputs.target_sha }}"
           gh release upload "${{ needs.prepare-release.outputs.tag_name }}" \
             "$ASSET_BASE#${ASSET_BASE}" \
             "${ASSET_BASE}.sig#${ASSET_BASE}.sig" \
+            Peekoo_aarch64.app.tar.gz Peekoo_aarch64.app.tar.gz.sig \
             --clobber
+
+      - name: Record checksums of the final updater bundles
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag_name }}
+          TARGET_SHA: ${{ needs.prepare-release.outputs.target_sha }}
+          BUILD_TARGET: ${{ matrix.rust_target }}
+        run: python -m scripts.bundle_checksums
+
+      - name: Save platform build record
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: updater-platform-${{ matrix.rust_target }}
+          path: ${{ runner.temp }}/${{ matrix.rust_target }}.json
+          if-no-files-found: error
+          overwrite: true
 
   publish-updater-json:
     permissions:
       contents: write
+      actions: read
     needs: [prepare-release, release-notes, publish-tauri]
     if: needs.prepare-release.result == 'success' && needs.release-notes.result == 'success' && needs.publish-tauri.result == 'success'
     runs-on: ubuntu-latest
@@ -332,6 +335,21 @@ jobs:
             --require-platform windows-x86_64 \
             --output latest.json
 
+      - name: Collect this release run's platform records
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: updater-platform-*
+          path: ${{ runner.temp }}/updater-checksums
+          merge-multiple: true
+
+      - name: Retain the release build checksums
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: updater-checksums-${{ needs.prepare-release.outputs.target_sha }}
+          path: ${{ runner.temp }}/updater-checksums/*.json
+          if-no-files-found: error
+          overwrite: true
+
       - name: Verify remote tag before upload
         shell: bash
         env:
@@ -351,6 +369,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && inputs.finalize_release_tag && !inputs.publish_aur
     permissions:
       contents: write
+      actions: read
     environment: release
     runs-on: ubuntu-latest
     steps:

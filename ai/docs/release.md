@@ -94,7 +94,7 @@ Use `.github/pull_request_template.md` as the default checklist when opening PRs
 10. Verify the uploaded files and the generated notes.
 11. Open `Actions` -> `Release` -> `Run workflow`.
 12. Set `finalize_release_tag` to `v0.x.y` and run the workflow.
-13. Before publishing, the workflow checks the draft target and updater manifest. It verifies each updater bundle's detached signature with the public key in the trusted desktop configuration. A missing signature, a different bundle, or a signature made with a different key stops publication. After publication, the workflow runs the AUR job in the same run. Keep finalization on `GITHUB_TOKEN` so it does not create a second release-event run.
+13. Before publishing, the workflow compares all of `latest.json` with the manifest regenerated from the draft, including its notes and creation timestamp. If you edit the notes, regenerate the manifest before finalization. Each updater bundle must pass both the desktop client's signature check and a SHA-256 check against its platform build record. After publication, the workflow runs the AUR job in the same run. Keep finalization on `GITHUB_TOKEN` so it does not create a second release-event run.
 
 ## Manual release bump only
 
@@ -145,9 +145,9 @@ It requires one-time setup:
    - `AUR_USERNAME`: your AUR username (used as the git commit author)
    - `AUR_EMAIL`: your email (used as the git commit author)
 
-The Linux build records the local AppImage filename, tag, release commit, and SHA-256 in a GitHub Actions artifact. AUR checks the downloaded AppImage against both the release asset digest and the latest matching record from a successful `Release` workflow on `master`. Only then does it write the checksum to `PKGBUILD` and publish the package.
+Each platform records its published updater filenames and SHA-256 checksums alongside its build target, tag, and release commit. The manifest job collects the three records from its own workflow run. Finalization uses that single artifact from a successful `Release` run on `master`. AUR checks the downloaded AppImage against both the release asset digest and the recorded Linux checksum before updating `PKGBUILD`.
 
-Finalize within the repository's Actions artifact retention period. If the record is missing, expired, or disagrees with the download, AUR publication stops. For an unpublished draft, rerun the trusted build for the same tagged commit. For an immutable release without a valid record, cut a new version. A checksum attached to the release cannot replace the build record.
+Finalize within the repository's Actions artifact retention period. A missing, expired, or mismatched record stops publication. Drafts with only the old Linux checksum lack the desktop records; rebuild with the updated workflow for a verified release commit. If the old tagged source lacks this tooling, cut a new version instead. A checksum attached to the release cannot replace the build record.
 
 ## Updating GitHub secrets
 
