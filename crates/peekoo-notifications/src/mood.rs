@@ -61,7 +61,7 @@ impl MoodReactionService {
                 if !state.ui_ready {
                     return Vec::new();
                 }
-                state.queue.drain(..).collect()
+                std::mem::take(&mut state.queue)
             }
             Err(_) => Vec::new(),
         }

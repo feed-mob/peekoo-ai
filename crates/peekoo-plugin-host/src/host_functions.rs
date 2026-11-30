@@ -2173,12 +2173,15 @@ mod tests {
         let path = nested.join("session.jsonl");
         fs::write(&path, "{}").expect("session file");
 
-        assert!(is_path_allowed(&path, &[dir]));
+        let allowed = dir.canonicalize().expect("canonical allowed root");
+        assert!(is_path_allowed(&path, &[allowed]));
     }
 
     #[test]
     fn path_is_rejected_when_outside_prefix() {
-        let allowed = temp_dir("allowed-root");
+        let allowed = temp_dir("allowed-root")
+            .canonicalize()
+            .expect("canonical allowed root");
         let outside = temp_dir("outside-root").join("secret.txt");
         fs::write(&outside, "nope").expect("outside file");
 

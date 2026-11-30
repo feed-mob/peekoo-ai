@@ -54,6 +54,7 @@ jobs:
 
   plugin-runtime:
     strategy:
+      fail-fast: false
       matrix:
         platform: [macos-15, windows-latest]
     runs-on: ${{ matrix.platform }}

@@ -365,8 +365,8 @@ mod tests {
         let parsed = parse_task_text("Fix bug urgent");
         assert_eq!(parsed.title, "Fix bug");
         assert_eq!(parsed.priority, Some("high".to_string()));
-        assert!(parsed.labels.contains(&"bug".to_string()));
-        assert!(parsed.labels.contains(&"urgent".to_string()));
+        assert!(parsed.labels.iter().any(|label| label == "bug"));
+        assert!(parsed.labels.iter().any(|label| label == "urgent"));
     }
 
     #[test]

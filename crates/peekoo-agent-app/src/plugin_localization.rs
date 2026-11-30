@@ -348,8 +348,8 @@ mod tests {
     #[test]
     fn locale_candidates_includes_fallback_variants() {
         let candidates = locale_candidates("zh-CN");
-        assert!(candidates.contains(&"zh-CN.json".to_string()));
-        assert!(candidates.contains(&"zh.json".to_string()));
+        assert!(candidates.iter().any(|name| name == "zh-CN.json"));
+        assert!(candidates.iter().any(|name| name == "zh.json"));
     }
 
     #[test]
