@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import hashlib
 import re
 import urllib.request
@@ -51,14 +52,21 @@ def update_file(path: Path, version: str, checksum: str) -> None:
     path.write_text(contents, encoding="utf-8")
 
 
-def main(version: str) -> int:
-    checksum = download_sha256(appimage_url(version))
+def main(version: str, checksum: str | None = None) -> int:
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Expected MAJOR.MINOR.PATCH")
+    if checksum is None:
+        checksum = download_sha256(appimage_url(version))
+    if not re.fullmatch("[0-9a-f]{64}", checksum):
+        raise ValueError("Expected a SHA-256 digest")
     update_file(PKGBUILD, version, checksum)
     update_file(SRCINFO, version, checksum)
     return 0
 
 
 if __name__ == "__main__":
-    import sys
-
-    raise SystemExit(main(sys.argv[1]))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("version")
+    parser.add_argument("--sha256")
+    args = parser.parse_args()
+    raise SystemExit(main(args.version, args.sha256))

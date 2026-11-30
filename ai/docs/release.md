@@ -16,28 +16,30 @@
    ```
 
 2. Commit the generated public key in `apps/desktop-tauri/src-tauri/tauri.conf.json`.
-3. Add the private key and password to GitHub Actions secrets:
+3. Store the private key and password in the `release` Actions environment:
    - `TAURI_SIGNING_PRIVATE_KEY`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 4. Set up AUR publishing (see [AUR setup](#aur-setup) below).
 
 ## Workflows
 
-- `Auto Tag`: watches `master` for version bumps in `Cargo.toml`, then creates the matching `v0.x.y` tag.
+- `Auto Tag`: watches `master` for version bumps in `Cargo.toml`, then creates the matching `v0.x.y` tag. A retry succeeds only if the existing tag points to the same commit.
 - `Release`: runs after `Auto Tag` succeeds or from manual dispatch, builds installers, creates updater artifacts, drafts a GitHub Release, can publish a draft release as latest, and publishes to AUR when the release is published.
 - `PR Release Label`: fails non-draft PRs that do not have a release-note label.
 - `CI`: validates the workspace, release tooling tests, and the desktop UI build.
 
 ## Required GitHub repo settings
 
-1. Add branch protection for `master` if you want label enforcement before merge.
-2. Mark `PR Release Label` and `CI` as required status checks for PRs.
-3. Add these repository secrets before the first release:
-   - `TAURI_SIGNING_PRIVATE_KEY`
-   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-   - `AUR_SSH_PRIVATE_KEY` (for AUR publishing)
-   - `AUR_USERNAME` (for AUR publishing)
-   - `AUR_EMAIL` (for AUR publishing)
+1. Require review and CI before merging to `master`, including changes to release workflows, scripts, and package templates. Block force pushes. Protect creation of `v*` tags and restrict updates and deletion from the time of creation. Allow the Auto Tag workflow to create release tags.
+2. Set the default Actions token to read-only. The release workflows grant write access to the jobs that create tags, generate release notes, upload assets, or publish a draft.
+3. Create protected environments with required reviewers. Allow `release` on `master` only. Allow `aur` on `master` and on protected release tags for the published-release event. Move signing secrets into `release` and AUR credentials into `aur`, then remove repository-wide copies. Scope sensitive organization secrets the same way. Workflow files on other refs can differ, so configure these restrictions before enabling the release jobs.
+4. Store these environment secrets:
+   - `release`: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+   - `aur`: `AUR_SSH_PRIVATE_KEY`
+   - `aur`: `AUR_USERNAME`
+   - `aur`: `AUR_EMAIL`
+
+If Auto Tag is deleted and recreated, update its workflow ID in `release.yml` and `scripts/release_guard.py`. The current ID is `251771981`.
 
 ## Release labels
 
@@ -92,7 +94,7 @@ Use `.github/pull_request_template.md` as the default checklist when opening PRs
 10. Verify the uploaded files and the generated notes.
 11. Open `Actions` -> `Release` -> `Run workflow`.
 12. Set `finalize_release_tag` to `v0.x.y` and run the workflow.
-13. The workflow publishes the draft release, marks it as GitHub's latest release, and triggers the `publish-aur` job automatically.
+13. The workflow checks the draft target, platform assets, and updater manifest, publishes the draft as latest, then runs the AUR job in the same workflow. Keep finalization on `GITHUB_TOKEN` so it does not create a second release-event run.
 
 ## Manual release bump only
 
@@ -104,13 +106,13 @@ just release-bump 0.x.y
 
 ## Manual workflow dispatch
 
-Use manual dispatch when you want to rebuild artifacts for the checked-in version without creating a new tag first, publish AUR for the latest release, or finalize an already-built draft release.
+Use manual dispatch when you want to rebuild artifacts for the checked-in version after Auto Tag creates the matching tag, publish AUR for the latest release, or finalize an already-built draft release.
 
 1. Open `Actions` in GitHub.
 2. Select `Release`.
 3. Click `Run workflow`.
-4. Pick the branch that already contains the target version.
-5. Choose one action:
+4. Select `master`. For a rebuild, the version tag must already point to the selected `master` commit.
+5. Choose exactly one action:
    - leave both inputs empty/false to rebuild draft release artifacts for the checked-in version
    - set `finalize_release_tag` to `v0.x.y` to publish a draft release and mark it as latest
    - set `publish_aur` to `true` to republish the AUR package from the current latest release
@@ -138,7 +140,7 @@ It requires one-time setup:
    ```
 
 3. Add the **public key** (`~/.ssh/aur.pub`) to your AUR account under SSH Keys.
-4. Add three secrets to GitHub Actions (`Settings` -> `Secrets and variables` -> `Actions`):
+4. Add three secrets to the `aur` environment under `Settings` -> `Environments`:
    - `AUR_SSH_PRIVATE_KEY`: contents of `~/.ssh/aur`
    - `AUR_USERNAME`: your AUR username (used as the git commit author)
    - `AUR_EMAIL`: your email (used as the git commit author)
@@ -155,7 +157,7 @@ Load the values from the generated local files:
 
 In GitHub:
 
-1. Open `Settings` -> `Secrets and variables` -> `Actions`.
+1. Open `Settings` -> `Environments` -> `release`.
 2. Create `TAURI_SIGNING_PRIVATE_KEY` with the full private key contents.
 3. Create `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` with the password file contents.
 

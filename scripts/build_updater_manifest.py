@@ -142,7 +142,7 @@ def build_manifest(
 
     linux_appimage = asset_by_suffix(assets, ".AppImage")
     if linux_appimage is not None:
-        linux_appimage_sig = asset_by_suffix(assets, ".AppImage.sig")
+        linux_appimage_sig = next((a for a in assets if a["name"] == linux_appimage["name"] + ".sig"), None)
         if linux_appimage_sig is None:
             raise RuntimeError("Missing AppImage signature asset")
         signature = fetch_asset_text(linux_appimage_sig["url"])
@@ -151,7 +151,7 @@ def build_manifest(
 
     linux_deb = asset_by_suffix(assets, ".deb")
     if linux_deb is not None:
-        linux_deb_sig = asset_by_suffix(assets, ".deb.sig")
+        linux_deb_sig = next((a for a in assets if a["name"] == linux_deb["name"] + ".sig"), None)
         if linux_deb_sig is None:
             raise RuntimeError("Missing deb signature asset")
         add_platform(

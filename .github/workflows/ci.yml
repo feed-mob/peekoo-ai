@@ -5,6 +5,9 @@ on:
   push:
     branches: [master]
 
+permissions:
+  contents: read
+
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -47,7 +50,7 @@ jobs:
           fi
 
       - name: Test release tooling
-        run: python -m unittest scripts.tests.test_release
+        run: python -m unittest discover -s scripts/tests
 
   desktop-ui:
     runs-on: ubuntu-latest
