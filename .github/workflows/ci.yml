@@ -36,21 +36,32 @@ jobs:
       - name: Clippy
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then
-            cargo clippy --workspace --all-targets --all-features -- -D warnings
+            cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
           else
-            cargo clippy --workspace --all-targets --all-features --exclude peekoo-desktop-tauri -- -D warnings
+            cargo clippy --locked --workspace --all-targets --all-features --exclude peekoo-desktop-tauri -- -D warnings
           fi
 
       - name: Test workspace
         run: |
           if [ "$RUNNER_OS" = "macOS" ]; then
-            cargo test --workspace
+            cargo test --locked --workspace
           else
-            cargo test --workspace --exclude peekoo-desktop-tauri
+            cargo test --locked --workspace --exclude peekoo-desktop-tauri
           fi
 
       - name: Test release tooling
         run: python -m unittest discover -s scripts/tests
+
+  plugin-runtime:
+    strategy:
+      matrix:
+        platform: [macos-15, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked -p peekoo-plugin-host -p peekoo-plugin-store -- --test-threads=1
 
   desktop-ui:
     runs-on: ubuntu-latest

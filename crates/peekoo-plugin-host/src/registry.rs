@@ -842,6 +842,7 @@ mod tests {
     use rusqlite::Connection;
 
     use crate::PluginError;
+    use crate::manifest;
 
     use super::PluginRegistry;
 
@@ -1055,6 +1056,130 @@ mod tests {
                 .is_plugin_enabled("broken-plugin")
                 .expect("enabled state should exist after failed install")
         );
+    }
+
+    #[test]
+    fn installed_plugin_runs_lifecycle_and_persists_state_across_reload() {
+        let plugin_dir = sample_plugin_dir("health-reminders");
+        let registry = test_registry(vec![plugin_dir.clone()]);
+
+        registry
+            .install_plugin(&plugin_dir)
+            .expect("plugin should install");
+        assert_eq!(registry.loaded_keys(), vec!["health-reminders"]);
+
+        let configured: serde_json::Value = serde_json::from_str(
+            &registry
+                .call_tool(
+                    "health-reminders",
+                    "health_configure",
+                    r#"{"water_interval_min":30}"#,
+                )
+                .expect("configure tool should run"),
+        )
+        .expect("configure response json");
+        assert_eq!(configured["config"]["water_interval_min"], 30);
+
+        registry
+            .unload_plugin("health-reminders")
+            .expect("plugin should unload");
+        registry
+            .load_plugin(&plugin_dir)
+            .expect("plugin should reload");
+
+        let status: serde_json::Value = serde_json::from_str(
+            &registry
+                .call_tool("health-reminders", "health_get_status", "{}")
+                .expect("status tool should run after reload"),
+        )
+        .expect("status response json");
+        assert_eq!(status["config"]["water_interval_min"], 30);
+    }
+
+    #[test]
+    fn schedule_event_reaches_plugin_and_emits_due_event() {
+        let plugin_dir = sample_plugin_dir("health-reminders");
+        let registry = test_registry(vec![plugin_dir.clone()]);
+        registry
+            .install_plugin(&plugin_dir)
+            .expect("plugin should install");
+
+        let events = registry
+            .dispatch_event_to_plugin("health-reminders", "schedule:fired", r#"{"key":"water"}"#)
+            .expect("event should dispatch");
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].source_plugin, "health-reminders");
+        assert_eq!(events[0].event, "health:reminder-due");
+        assert_eq!(events[0].payload["reminder_type"], "water");
+    }
+
+    #[test]
+    fn load_plugin_requires_granted_required_permissions() {
+        let plugin_dir = sample_plugin_dir("health-reminders");
+        let registry = test_registry(vec![plugin_dir.clone()]);
+
+        let err = registry
+            .load_plugin(&plugin_dir)
+            .expect_err("ungranted permissions must block loading");
+        assert!(matches!(err, PluginError::PermissionDenied(_)));
+        assert!(registry.loaded_keys().is_empty());
+
+        let manifest = manifest::load_manifest(&plugin_dir.join("peekoo-plugin.toml"))
+            .expect("manifest should parse");
+        registry
+            .permissions()
+            .grant_all_required("health-reminders", &manifest)
+            .expect("required permissions should grant");
+        registry
+            .load_plugin(&plugin_dir)
+            .expect("plugin should load after granting");
+        assert_eq!(registry.loaded_keys(), vec!["health-reminders"]);
+    }
+
+    #[test]
+    fn revoked_state_write_fails_tool_call_until_regranted() {
+        let plugin_dir = sample_plugin_dir("health-reminders");
+        let registry = test_registry(vec![plugin_dir.clone()]);
+        registry
+            .install_plugin(&plugin_dir)
+            .expect("plugin should install");
+
+        registry
+            .permissions()
+            .revoke("health-reminders", "state:write")
+            .expect("permission should revoke");
+        let err = registry
+            .call_tool(
+                "health-reminders",
+                "health_configure",
+                r#"{"water_interval_min":9}"#,
+            )
+            .expect_err("revoked state write must fail the tool call");
+        assert!(matches!(err, PluginError::Runtime(_)));
+
+        registry
+            .permissions()
+            .grant("health-reminders", "state:write")
+            .expect("permission should grant");
+        registry
+            .unload_plugin("health-reminders")
+            .expect("plugin should unload");
+        registry
+            .load_plugin(&plugin_dir)
+            .expect("plugin should reload after regrant");
+
+        let status: serde_json::Value = serde_json::from_str(
+            &registry
+                .call_tool(
+                    "health-reminders",
+                    "health_configure",
+                    r#"{"water_interval_min":9}"#,
+                )
+                .expect("configure should run after regrant"),
+        )
+        .expect("configure response json");
+        assert_eq!(status["config"]["water_interval_min"], 9);
     }
 
     #[test]
