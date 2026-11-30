@@ -1,13 +1,16 @@
+import base64
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
 from scripts import build_updater_manifest as updater
+from scripts.appimage_checksum import verify_build_record
 
 
 def git(*args):
@@ -67,6 +70,32 @@ def verify_draft(release, owner, repo, tag, sha):
     actual = json.loads(updater.fetch_asset_text(manifest['url']))
     if actual['version'] != expected['version'] or actual['platforms'] != expected['platforms']:
         raise ValueError('Updater manifest does not match the signed release assets')
+    verify_bundle_signatures(release['assets'], owner, repo, tag, expected['platforms'])
+
+
+def verify_bundle_signatures(assets, owner, repo, tag, platforms):
+    config = Path('apps/desktop-tauri/src-tauri/tauri.conf.json')
+    key = json.loads(config.read_text())['plugins']['updater']['pubkey']
+    by_name = {asset['name']: asset for asset in assets}
+    manifest_signatures = {entry['url']: entry['signature'] for entry in platforms.values()}
+    with tempfile.TemporaryDirectory() as tmp:
+        public_key = Path(tmp, 'updater.pub')
+        public_key.write_bytes(base64.b64decode(key, validate=True))
+        bundle = Path(tmp, 'bundle')
+        signature = Path(tmp, 'bundle.minisig')
+        for name, asset in by_name.items():
+            if not name.endswith(('.msi', '-setup.exe', '.deb', '.AppImage', '.app.tar.gz')):
+                continue
+            detached = updater.fetch_asset_text(by_name[name + '.sig']['url'])
+            url = updater.asset_download_url(owner, repo, tag, asset)
+            if url in manifest_signatures and manifest_signatures[url] != detached:
+                raise ValueError(f'Updater signature changed during verification: {name}')
+            signature.write_bytes(base64.b64decode(detached, validate=True))
+            with bundle.open('wb') as out:
+                subprocess.run(['gh', 'api', f"repos/{owner}/{repo}/releases/assets/{int(asset['id'])}",
+                                '-H', 'Accept: application/octet-stream'], stdout=out, check=True)
+            subprocess.run(['minisign', '-V', '-q', '-p', str(public_key), '-m', str(bundle),
+                            '-x', str(signature)], check=True)
 
 
 def verify_appimage(release, tag, sha):
@@ -81,6 +110,7 @@ def verify_appimage(release, tag, sha):
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
     if path.stat().st_size != asset['size'] or asset['size'] <= 0 or asset['digest'] != 'sha256:' + digest:
         raise ValueError('AppImage size or digest does not match release metadata')
+    verify_build_record(os.environ['GITHUB_REPOSITORY'], tag, sha, name, digest)
     return digest
 
 
@@ -127,6 +157,14 @@ def main(command):
         release = updater.fetch_release(owner, repo, tag)
         if command == 'finalize':
             verify_draft(release, owner, repo, tag, sha)
+            latest = updater.fetch_release(owner, repo, tag)
+            for field in ('id', 'draft', 'target_commitish', 'tag_name'):
+                if latest[field] != release[field]:
+                    raise ValueError('Draft changed during verification')
+            if {(a['id'], a['name'], a['digest']) for a in latest['assets']} != {
+                (a['id'], a['name'], a['digest']) for a in release['assets']
+            }:
+                raise ValueError('Draft assets changed during verification')
         else:
             outputs['sha256'] = verify_appimage(release, tag, sha)
         if remote_tag(tag) != sha:

@@ -94,7 +94,7 @@ Use `.github/pull_request_template.md` as the default checklist when opening PRs
 10. Verify the uploaded files and the generated notes.
 11. Open `Actions` -> `Release` -> `Run workflow`.
 12. Set `finalize_release_tag` to `v0.x.y` and run the workflow.
-13. The workflow checks the draft target, platform assets, and updater manifest, publishes the draft as latest, then runs the AUR job in the same workflow. Keep finalization on `GITHUB_TOKEN` so it does not create a second release-event run.
+13. Before publishing, the workflow checks the draft target and updater manifest. It verifies each updater bundle's detached signature with the public key in the trusted desktop configuration. A missing signature, a different bundle, or a signature made with a different key stops publication. After publication, the workflow runs the AUR job in the same run. Keep finalization on `GITHUB_TOKEN` so it does not create a second release-event run.
 
 ## Manual release bump only
 
@@ -145,8 +145,9 @@ It requires one-time setup:
    - `AUR_USERNAME`: your AUR username (used as the git commit author)
    - `AUR_EMAIL`: your email (used as the git commit author)
 
-The job patches `scripts/aur/PKGBUILD` with the release version, computes
-the AppImage SHA256 checksum automatically, and pushes to the AUR git repo.
+The Linux build records the local AppImage filename, tag, release commit, and SHA-256 in a GitHub Actions artifact. AUR checks the downloaded AppImage against both the release asset digest and the latest matching record from a successful `Release` workflow on `master`. Only then does it write the checksum to `PKGBUILD` and publish the package.
+
+Finalize within the repository's Actions artifact retention period. If the record is missing, expired, or disagrees with the download, AUR publication stops. For an unpublished draft, rerun the trusted build for the same tagged commit. For an immutable release without a valid record, cut a new version. A checksum attached to the release cannot replace the build record.
 
 ## Updating GitHub secrets
 

@@ -174,6 +174,7 @@ jobs:
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SHA"
 
       - name: Build and publish release
+        id: tauri
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -194,6 +195,23 @@ jobs:
           prerelease: false
           includeUpdaterJson: false
           args: ${{ matrix.args }}
+
+      - name: Record the built Linux AppImage checksum
+        if: runner.os == 'Linux'
+        env:
+          ARTIFACT_PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag_name }}
+          TARGET_SHA: ${{ needs.prepare-release.outputs.target_sha }}
+        run: python3 -m scripts.appimage_checksum
+
+      - name: Save the Linux build record
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appimage-checksum-${{ needs.prepare-release.outputs.target_sha }}
+          path: ${{ runner.temp }}/appimage-checksum.json
+          if-no-files-found: error
+          overwrite: true
 
       - name: Upload macOS updater bundle assets
         if: matrix.platform == 'macos-15'
@@ -342,6 +360,9 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
 
+      - name: Install the updater signature verifier
+        run: sudo apt-get update && sudo apt-get install -y minisign
+
       - name: Verify and publish draft
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -351,6 +372,9 @@ jobs:
           gh release edit "$RELEASE_TAG" --draft=false --latest
 
   publish-aur:
+    permissions:
+      contents: read
+      actions: read
     needs: finalize-release
     if: >-
       !cancelled() && (github.event_name == 'release' ||
