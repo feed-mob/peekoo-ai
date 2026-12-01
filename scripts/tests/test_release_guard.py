@@ -142,8 +142,9 @@ class DraftManifestTests(unittest.TestCase):
         args = ('feed-mob', 'peekoo-ai', 'v1.2.3')
         with patch.object(guard.updater, 'fetch_asset_text', return_value='test-signature'):
             actual = guard.updater.build_manifest(release, '1.2.3', False, *args)
-        with patch.object(guard, 'build_checksums', return_value={}), patch.object(guard.updater, 'fetch_asset_text', side_effect=lambda asset:
-                          json.dumps(actual) if asset == 'latest.json' else 'test-signature'):
+        with patch.object(guard, 'build_checksums', return_value={}), \
+                patch.object(guard.updater, 'fetch_asset_text', return_value='test-signature'), \
+                patch.object(guard.updater, 'fetch_manifest', return_value=actual):
             with self.assertRaises(ValueError):
                 guard.verify_draft(release, *args, 'a' * 40)
             with patch.object(guard, 'verify_bundle_signatures') as verify:
@@ -241,7 +242,8 @@ esac
             release = dict(draft=True, tag_name=tag, target_commitish=sha, created_at='2026-11-30T09:00:00Z', body='Notes', assets=assets)
             args = ('feed-mob', 'peekoo-ai', tag)
             with chdir(root), patch.dict(os.environ, PATH=f'{root}:{os.environ["PATH"]}', FIXTURE=str(root)), \
-                    patch.object(guard.updater, 'fetch_asset_text', side_effect=lambda url: Path(url).read_text()):
+                    patch.object(guard.updater, 'fetch_asset_text', side_effect=lambda url: Path(url).read_text()), \
+                    patch.object(guard.updater, 'fetch_manifest', side_effect=lambda url: json.loads(Path(url).read_text())):
                 git = root / 'git'
                 git.write_text('#!/bin/sh\ntest "$1 $2 $3" = "merge-base --is-ancestor ' + sha + '"\n')
                 git.chmod(0o755)
@@ -317,3 +319,18 @@ esac
             artifacts.clear()
             with self.assertRaisesRegex(ValueError, 'No checksum record'):
                 verify()
+
+
+class RawManifestWhitespaceTests(unittest.TestCase):
+    def test_fetch_rejects_untrimmed_nbsp_and_accepts_json_whitespace(self):
+        document = b'{"version":"1.2.3"}'
+        nbsp = "\u00a0".encode()
+
+        def load(body):
+            with patch.object(guard.updater.urllib.request, 'urlopen', return_value=io.BytesIO(body)):
+                return guard.updater.fetch_manifest('https://example.invalid/latest.json')
+
+        for body in (nbsp + document, document + nbsp):
+            with self.subTest(body=body), self.assertRaises(json.JSONDecodeError):
+                load(body)
+        self.assertEqual(load(b' \t\r\n' + document + b'\n'), {'version': '1.2.3'})

@@ -67,7 +67,7 @@ def verify_draft(release, owner, repo, tag, sha):
     manifest = next((a for a in release['assets'] if a['name'] == 'latest.json'), None)
     if manifest is None:
         raise ValueError('Missing updater manifest')
-    actual = json.loads(updater.fetch_asset_text(manifest['url']))
+    actual = updater.fetch_manifest(manifest['url'])
     if actual != expected:
         raise ValueError('Updater manifest does not match the signed release assets')
     checksums = build_checksums(f'{owner}/{repo}', tag, sha)

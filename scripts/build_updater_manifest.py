@@ -72,13 +72,21 @@ def fetch_release(owner: str, repo: str, tag: str) -> dict[str, Any]:
     raise RuntimeError(f"Release not found for tag {tag}")
 
 
-def fetch_asset_text(asset_api_url: str) -> str:
+def fetch_raw_text(asset_api_url: str) -> str:
     request = urllib.request.Request(
         asset_api_url,
         headers=github_headers("application/octet-stream"),
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read().decode("utf-8").strip()
+        return response.read().decode("utf-8")
+
+
+def fetch_asset_text(asset_api_url: str) -> str:
+    return fetch_raw_text(asset_api_url).strip()
+
+
+def fetch_manifest(asset_api_url: str) -> Any:
+    return json.loads(fetch_raw_text(asset_api_url))
 
 
 def parse_args() -> argparse.Namespace:
