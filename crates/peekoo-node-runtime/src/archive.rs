@@ -134,7 +134,8 @@ pub async fn extract_zip(archive: Bytes, dest: &Path) -> Result<()> {
                 .by_index(i)
                 .context("Failed to access zip file entry")?;
 
-            let outpath = safe_zip_entry_path(&dest, file.name())?;
+            let name = file.name().context("Failed to read zip entry name")?;
+            let outpath = safe_zip_entry_path(&dest, &name)?;
 
             if file.is_dir() {
                 std::fs::create_dir_all(&outpath).context("Failed to create directory from zip")?;

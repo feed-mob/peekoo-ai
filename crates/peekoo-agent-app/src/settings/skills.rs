@@ -145,7 +145,9 @@ fn install_skill_from_zip_into(
             .by_index(i)
             .map_err(|e| format!("Failed to read zip entry: {e}"))?;
 
-        let entry_path = entry.mangled_name();
+        let entry_path = entry
+            .mangled_name()
+            .map_err(|e| format!("Invalid zip entry path: {e}"))?;
         let relative = match entry_path.strip_prefix(&skill_id) {
             Ok(r) => r.to_path_buf(),
             Err(_) => continue,
@@ -242,7 +244,9 @@ fn find_skill_id_in_archive(
         let entry = archive
             .by_index(i)
             .map_err(|e| format!("Failed to read zip entry: {e}"))?;
-        let path = entry.mangled_name();
+        let path = entry
+            .mangled_name()
+            .map_err(|e| format!("Invalid zip entry path: {e}"))?;
         let components: Vec<_> = path.components().collect();
 
         if components.is_empty() {
