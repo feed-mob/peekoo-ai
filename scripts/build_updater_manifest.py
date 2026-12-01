@@ -10,7 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -72,13 +72,21 @@ def fetch_release(owner: str, repo: str, tag: str) -> dict[str, Any]:
     raise RuntimeError(f"Release not found for tag {tag}")
 
 
-def fetch_asset_text(asset_api_url: str) -> str:
+def fetch_raw_text(asset_api_url: str) -> str:
     request = urllib.request.Request(
         asset_api_url,
         headers=github_headers("application/octet-stream"),
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read().decode("utf-8").strip()
+        return response.read().decode("utf-8")
+
+
+def fetch_asset_text(asset_api_url: str) -> str:
+    return fetch_raw_text(asset_api_url).strip()
+
+
+def fetch_manifest(asset_api_url: str) -> Any:
+    return json.loads(fetch_raw_text(asset_api_url))
 
 
 def parse_args() -> argparse.Namespace:
@@ -142,7 +150,7 @@ def build_manifest(
 
     linux_appimage = asset_by_suffix(assets, ".AppImage")
     if linux_appimage is not None:
-        linux_appimage_sig = asset_by_suffix(assets, ".AppImage.sig")
+        linux_appimage_sig = next((a for a in assets if a["name"] == linux_appimage["name"] + ".sig"), None)
         if linux_appimage_sig is None:
             raise RuntimeError("Missing AppImage signature asset")
         signature = fetch_asset_text(linux_appimage_sig["url"])
@@ -151,7 +159,7 @@ def build_manifest(
 
     linux_deb = asset_by_suffix(assets, ".deb")
     if linux_deb is not None:
-        linux_deb_sig = asset_by_suffix(assets, ".deb.sig")
+        linux_deb_sig = next((a for a in assets if a["name"] == linux_deb["name"] + ".sig"), None)
         if linux_deb_sig is None:
             raise RuntimeError("Missing deb signature asset")
         add_platform(
@@ -210,11 +218,10 @@ def build_manifest(
     if not platforms:
         raise RuntimeError("No updater platforms were discovered from release assets")
 
-    pub_date = (
-        release.get("published_at")
-        or release.get("created_at")
-        or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-    )
+    pub_date = release.get('created_at')
+    if not isinstance(pub_date, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z', pub_date):
+        raise ValueError('Expected a UTC GitHub release creation timestamp')
+    datetime.fromisoformat(pub_date.replace('Z', '+00:00'))
 
     return {
         "version": version,
@@ -236,7 +243,7 @@ def main() -> int:
             args.repo,
             args.tag,
         )
-    except (RuntimeError, urllib.error.URLError, urllib.error.HTTPError) as error:
+    except (ValueError, RuntimeError, urllib.error.URLError, urllib.error.HTTPError) as error:
         print(str(error), file=sys.stderr)
         return 1
 

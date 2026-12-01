@@ -9,7 +9,7 @@ plugin-runtime = ["extism"]
 
 [dependencies]
 dirs = "6"
-extism = { version = "1.13", optional = true }
+extism = { git = "https://github.com/extism/extism", rev = "d5da29759bba88645f886d9e12d3f4e4376df7b3", optional = true }
 base64 = "0.22"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hex = "0.4"

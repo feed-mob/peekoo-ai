@@ -2432,7 +2432,8 @@ mod tests {
         assert!(
             !check
                 .missing_components
-                .contains(&"InvalidMethod".to_string())
+                .iter()
+                .any(|component| component == "InvalidMethod")
         );
     }
 

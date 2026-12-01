@@ -35,7 +35,7 @@ check:
 # Run all tests
 test:
     cargo test
-    python -m unittest scripts.tests.test_release
+    python -m unittest discover -s scripts/tests
 
 # Bump release versions without creating git refs
 release-bump version:

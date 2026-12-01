@@ -879,7 +879,7 @@ impl SqliteTaskService {
         let conn = self.conn()?;
         let mut task = self.load_task(&conn, task_id)?;
 
-        if !task.labels.contains(&label.to_string()) {
+        if !task.labels.iter().any(|existing| existing == label) {
             task.labels.push(label.to_string());
             let labels_json = serde_json::to_string(&task.labels).map_err(|e| e.to_string())?;
             let now = Utc::now().to_rfc3339();

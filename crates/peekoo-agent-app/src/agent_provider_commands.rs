@@ -533,7 +533,12 @@ mod tests {
             .unwrap();
 
         // Should return a valid check result
-        assert!(!check.missing_components.contains(&"Invalid".to_string()));
+        assert!(
+            !check
+                .missing_components
+                .iter()
+                .any(|component| component == "Invalid")
+        );
     }
 
     #[tokio::test]
