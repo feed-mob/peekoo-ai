@@ -15,7 +15,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # Compression and archives
 tar = "0.4"
 flate2 = "1"
-zip = "2"
+zip = "9.0.5"
 
 # Utilities
 anyhow = "1"
